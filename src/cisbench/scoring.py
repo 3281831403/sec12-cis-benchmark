@@ -87,7 +87,7 @@ def normalize_rule(value):
     ):
         if not chunk.isdigit():
             raise ValueError(ERROR)
-        parts.append(chunk)
+        parts.append(str(int(chunk)))
     if not 2 <= len(parts) <= 4:
         raise ValueError(ERROR)
     result = ".".join(parts)
@@ -121,6 +121,9 @@ def load_results(document):
         }:
             raise ValueError(ERROR)
         rid = normalize_rule(item["id"])
+        if rid in seen:
+            raise ValueError(ERROR)
+        seen.add(rid)
         if item["level"] not in LEVELS:
             raise ValueError(ERROR)
         if not isinstance(item["scored"], bool):
@@ -138,7 +141,7 @@ def load_results(document):
             if not isinstance(exemption, dict) or set(exemption) != {"until"}:
                 raise ValueError(ERROR)
             until = _stamp(exemption["until"])
-            if weight > CRITICAL_WEIGHT:
+            if weight >= CRITICAL_WEIGHT:
                 raise ValueError(ERROR)
         rules.append(
             {
@@ -162,13 +165,16 @@ def filter_rules(parsed, now):
     kept = []
     exempt = []
     for item in parsed["rules"]:
-        if item["level"] > 1:
+        if parsed["profile"] == "l1" and item["level"] > 1:
+            continue
+        if item["status"] == "not-applicable":
             continue
         until = item["until"]
-        if until is not None and until > now:
+        if until is not None and until >= now:
             exempt.append(item["id"])
             continue
         kept.append(dict(item))
+    exempt.sort()
     state = dict(parsed)
     state["rules"] = kept
     state["exempt"] = exempt
@@ -189,7 +195,7 @@ def score_results(filtered, policy=DEFAULT_POLICY):
     critical = []
     for item in filtered["rules"]:
         if item["status"] == "manual":
-            if policy == "strict":
+            if policy == "lenient":
                 continue
             counted[item["id"]] = "fail"
         elif item["status"] == "not-applicable":
@@ -198,7 +204,7 @@ def score_results(filtered, policy=DEFAULT_POLICY):
             counted[item["id"]] = item["status"]
         total += item["weight"]
         if item["status"] == "pass":
-            earned += 1
+            earned += item["weight"]
         elif item["weight"] == CRITICAL_WEIGHT:
             critical.append(item["id"])
     score = 100 if total == 0 else earned * 100 // total
@@ -218,9 +224,9 @@ def judge(state, policy=DEFAULT_POLICY):
         return state
     threshold = THRESHOLDS[policy]
     blocking = []
-    if state["score"] <= threshold:
+    if state["score"] < threshold:
         blocking.append("score")
-    for rid in state["exempt"]:
+    for rid in state["critical"]:
         blocking.append(rid)
     verdict = "fail" if blocking else "pass"
     state = dict(state)
